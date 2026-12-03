@@ -51,6 +51,12 @@ class EventPoster {
         e.post(tap: .cghidEventTap)
     }
 
+    /// Trackpad-style pinch. amount is the change in scale for this step
+    /// (0.02 = 2% bigger); uses private gesture fields (see Pinch.swift).
+    func magnify(_ amount: Double, phase: ScrollPhase) {
+        Pinch.post(phase: phase.rawValue, magnification: amount)
+    }
+
     private func post(_ type: CGEventType, at p: CGPoint, button: CGMouseButton, clickCount: Int = 1) {
         guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: p, mouseButton: button) else { return }
         e.setIntegerValueField(.mouseEventClickState, value: Int64(clickCount))

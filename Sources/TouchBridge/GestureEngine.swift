@@ -9,6 +9,7 @@ import Foundation
 ///   1 finger hold ........... right click (after `longPressDelay`, without moving)
 ///   2 finger drag ........... smooth scroll in both axes
 ///   2 finger tap ............ right click
+///   2 finger pinch .......... zoom (trackpad-style magnify gesture)
 ///   swipe in from a corner .. hot corner (moves the pointer into that corner,
 ///                             so macOS runs whatever the corner is set to)
 ///   swipe up from bottom .... reveal the auto-hidden Dock (pointer to the bottom edge)
@@ -22,6 +23,9 @@ final class GestureEngine {
         var multiTapInterval: TimeInterval = 0.35
         var multiTapRadius: CGFloat = 24
         var scrollScale: Double = 1.0
+        var pinch = true
+        var pinchThreshold: CGFloat = 20   // spread change (pt) that makes a 2-finger touch a pinch
+        var pinchScale: Double = 1.0
         var cornerSwipes = true
         var dockSwipe = true
         var cornerZone: CGFloat = 200      // a swipe must start this close to both edges of a corner
@@ -61,7 +65,18 @@ final class GestureEngine {
         case dragging(id: Int, last: CGPoint)
         /// Long press fired; ignore until all fingers lift.
         case consumed
-        case twoFinger(start: CGPoint, last: CGPoint, since: Date, scrolling: Bool)
+        case twoFinger(TwoFinger)
+    }
+
+    private enum TwoFingerMode { case undecided, scrolling, pinching }
+
+    private struct TwoFinger {
+        var start: CGPoint
+        var last: CGPoint
+        var since: Date
+        var mode: TwoFingerMode = .undecided
+        var startSpread: CGFloat
+        var lastSpread: CGFloat
     }
 
     private var state: State = .idle
@@ -94,8 +109,7 @@ final class GestureEngine {
                 }
                 scheduleLongPress(at: p)
             } else if points.count >= 2 {
-                let c = centroid(points)
-                state = .twoFinger(start: c, last: c, since: Date(), scrolling: false)
+                state = beginTwoFinger(points, since: clock())
             }
 
         case let .pending(id, start, last, since):
@@ -115,8 +129,7 @@ final class GestureEngine {
                 state = .idle
             } else if points.count >= 2 {
                 cancelLongPress()
-                let c = centroid(points)
-                state = .twoFinger(start: c, last: c, since: since, scrolling: false)
+                state = beginTwoFinger(points, since: since)
             } else if let p = points[id] {
                 let zone = startZone(start)
                 if zone != .none && distance(p, start) <= settings.edgeSwipeDistance {
@@ -156,23 +169,45 @@ final class GestureEngine {
                 fireCornerIfPending()
             }
 
-        case let .twoFinger(start, last, since, scrolling):
+        case var .twoFinger(g):
             if points.count >= 2 {
                 let c = centroid(points)
-                let movedEnough = scrolling || distance(c, start) > settings.tapSlop
-                if movedEnough {
-                    let dx = Double(c.x - last.x) * settings.scrollScale
-                    let dy = Double(c.y - last.y) * settings.scrollScale
-                    poster.scroll(dx: dx, dy: dy, phase: scrolling ? .changed : .began)
-                    state = .twoFinger(start: start, last: c, since: since, scrolling: true)
-                } else {
-                    state = .twoFinger(start: start, last: last, since: since, scrolling: false)
+                let sp = spread(points, around: c)
+                switch g.mode {
+                case .undecided:
+                    let moved = distance(c, g.start)
+                    let stretched = abs(sp - g.startSpread)
+                    if settings.pinch, stretched > settings.pinchThreshold, stretched > moved, g.startSpread > 0 {
+                        // Hand over everything since touch-down, so no zoom is lost.
+                        poster.magnify(0, phase: .began)
+                        poster.magnify(Double(sp / g.startSpread - 1) * settings.pinchScale, phase: .changed)
+                        g.mode = .pinching
+                    } else if moved > settings.tapSlop {
+                        let dx = Double(c.x - g.start.x) * settings.scrollScale
+                        let dy = Double(c.y - g.start.y) * settings.scrollScale
+                        poster.scroll(dx: dx, dy: dy, phase: .began)
+                        g.mode = .scrolling
+                    }
+                case .scrolling:
+                    let dx = Double(c.x - g.last.x) * settings.scrollScale
+                    let dy = Double(c.y - g.last.y) * settings.scrollScale
+                    if dx != 0 || dy != 0 { poster.scroll(dx: dx, dy: dy, phase: .changed) }
+                case .pinching:
+                    if g.lastSpread > 0, sp != g.lastSpread {
+                        poster.magnify(Double(sp / g.lastSpread - 1) * settings.pinchScale, phase: .changed)
+                    }
                 }
+                g.last = c
+                g.lastSpread = sp
+                state = .twoFinger(g)
             } else {
-                if scrolling {
-                    poster.scroll(dx: 0, dy: 0, phase: .ended)
-                } else if Date().timeIntervalSince(since) < settings.longPressDelay {
-                    poster.rightClick(at: start)
+                switch g.mode {
+                case .scrolling: poster.scroll(dx: 0, dy: 0, phase: .ended)
+                case .pinching: poster.magnify(0, phase: .ended)
+                case .undecided:
+                    if clock().timeIntervalSince(g.since) < settings.longPressDelay {
+                        poster.rightClick(at: g.start)
+                    }
                 }
                 // Wait for every finger to lift before starting anything new.
                 state = points.isEmpty ? .idle : .consumed
@@ -332,6 +367,21 @@ final class GestureEngine {
 
     private func fmt(_ p: CGPoint) -> String {
         "(\(Int(p.x)),\(Int(p.y)))"
+    }
+
+    /// Starts a two-finger gesture and puts the pointer between the fingers,
+    /// so scrolling and zooming go to the window being touched.
+    private func beginTwoFinger(_ points: [Int: CGPoint], since: Date) -> State {
+        let c = centroid(points)
+        poster.move(to: c)
+        let sp = spread(points, around: c)
+        return .twoFinger(TwoFinger(start: c, last: c, since: since, startSpread: sp, lastSpread: sp))
+    }
+
+    /// Average distance of the fingers from their centre.
+    private func spread(_ points: [Int: CGPoint], around c: CGPoint) -> CGFloat {
+        guard !points.isEmpty else { return 0 }
+        return points.values.reduce(0) { $0 + distance($1, c) } / CGFloat(points.count)
     }
 
     private func centroid(_ points: [Int: CGPoint]) -> CGPoint {

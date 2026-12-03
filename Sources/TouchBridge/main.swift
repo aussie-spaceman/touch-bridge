@@ -91,12 +91,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLogin), keyEquivalent: "")
     private let permissionLine = NSMenuItem(title: "", action: #selector(openPrivacy), keyEquivalent: "")
     private var frameCount = 0
+    private let pinchItem = NSMenuItem(title: "Pinch to Zoom", action: #selector(togglePinch), keyEquivalent: "")
     private let cornerItem = NSMenuItem(title: "Swipe In from Corners for Hot Corners", action: #selector(toggleCorners), keyEquivalent: "")
     private let dockItem = NSMenuItem(title: "Swipe Up from Bottom for Dock", action: #selector(toggleDock), keyEquivalent: "")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         mapper = DisplayMapper.find(nameHint: displayHint, logicalMax: TouchReportParser.logicalMax)
 
+        if flag("--pinch-test") {
+            runPinchTest()
+            return
+        }
         if diagnose {
             runDiagnostics()
             return
@@ -108,7 +113,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if !dryRun && !logFrames { LoginItem.enableOnFirstRun() }
         let defaults = UserDefaults.standard
-        defaults.register(defaults: ["cornerSwipes": true, "dockSwipe": true])
+        defaults.register(defaults: ["cornerSwipes": true, "dockSwipe": true, "pinch": true])
+        engine.settings.pinch = defaults.bool(forKey: "pinch")
         engine.settings.cornerSwipes = defaults.bool(forKey: "cornerSwipes")
         engine.settings.dockSwipe = defaults.bool(forKey: "dockSwipe")
         engine.trace = { note("edge: \($0)") }
@@ -167,7 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         toggleItem.target = self
         toggleItem.state = .on
         menu.addItem(toggleItem)
-        for item in [cornerItem, dockItem] {
+        for item in [pinchItem, cornerItem, dockItem] {
             item.target = self
             menu.addItem(item)
         }
@@ -189,6 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         permissionLine.title = (ax && im) ? "Permissions: OK"
             : "Missing: \([im ? nil : "Input Monitoring", ax ? nil : "Accessibility"].compactMap { $0 }.joined(separator: ", ")) (click to open)"
         loginItem.state = LoginItem.isOn ? .on : .off
+        pinchItem.state = engine.settings.pinch ? .on : .off
         cornerItem.state = engine.settings.cornerSwipes ? .on : .off
         dockItem.state = engine.settings.dockSwipe ? .on : .off
     }
@@ -200,6 +207,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openPrivacy() {
         let pane = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted ? "Privacy_Accessibility" : "Privacy_ListenEvent"
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!)
+    }
+
+    @objc private func togglePinch() {
+        engine.settings.pinch.toggle()
+        UserDefaults.standard.set(engine.settings.pinch, forKey: "pinch")
+        pinchItem.state = engine.settings.pinch ? .on : .off
     }
 
     @objc private func toggleCorners() {

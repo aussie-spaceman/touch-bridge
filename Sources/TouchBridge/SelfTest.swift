@@ -46,6 +46,8 @@ func runSelfTest() -> Bool {
         override func click(at p: CGPoint, clickCount: Int) { log.append("click") }
         override func rightClick(at p: CGPoint) { log.append("right") }
         override func scroll(dx: Double, dy: Double, phase: ScrollPhase) { log.append("scroll") }
+        var zoom = 0.0
+        override func magnify(_ amount: Double, phase: ScrollPhase) { log.append("magnify \(phase)"); zoom += amount }
     }
     func gesture(_ path: [CGPoint], step: TimeInterval = 0.016) -> [String] {
         let r = Recorder()
@@ -89,6 +91,32 @@ func runSelfTest() -> Bool {
     check("steep up from bottom edge at bottom-left is the Dock", dockBL.last == "move 60,1439")
     let outward = gesture([CGPoint(x: 50, y: 50), CGPoint(x: 20, y: 20)])
     check("moving back out of the corner is not a swipe", !outward.contains("move 0,0"))
+    func twoFinger(_ frames: [(CGPoint, CGPoint)]) -> Recorder {
+        let r = Recorder()
+        let e = GestureEngine(poster: r)
+        e.screenBounds = CGRect(x: 0, y: 0, width: 2560, height: 1440)
+        var t = Date(timeIntervalSinceReferenceDate: 0)
+        e.clock = { t }
+        for (a, b) in frames { e.update([0: a, 1: b]); t += 0.016 }
+        e.update([:])
+        return r
+    }
+    let spreadApart = twoFinger([(CGPoint(x: 1200, y: 700), CGPoint(x: 1300, y: 700)),
+                                 (CGPoint(x: 1180, y: 700), CGPoint(x: 1320, y: 700)),
+                                 (CGPoint(x: 1150, y: 700), CGPoint(x: 1350, y: 700))])
+    check("spreading two fingers zooms in", spreadApart.log.contains("magnify began") && spreadApart.log.last == "magnify ended"
+          && abs(spreadApart.zoom - 1.0) < 0.001 && !spreadApart.log.contains("scroll"))
+    let together = twoFinger([(CGPoint(x: 1100, y: 700), CGPoint(x: 1400, y: 700)),
+                              (CGPoint(x: 1150, y: 700), CGPoint(x: 1350, y: 700)),
+                              (CGPoint(x: 1200, y: 700), CGPoint(x: 1300, y: 700))])
+    check("pinching together zooms out", together.zoom < -0.6 && !together.log.contains("scroll"))
+    let scrollDown = twoFinger([(CGPoint(x: 1200, y: 700), CGPoint(x: 1300, y: 700)),
+                                (CGPoint(x: 1200, y: 730), CGPoint(x: 1300, y: 731)),
+                                (CGPoint(x: 1200, y: 780), CGPoint(x: 1300, y: 780))])
+    check("moving two fingers together scrolls, no zoom", scrollDown.log.contains("scroll") && !scrollDown.log.contains("magnify began"))
+    check("two-finger gesture moves the pointer between the fingers", scrollDown.log.first == "move 1250,700")
+    let twoTap = twoFinger([(CGPoint(x: 1200, y: 700), CGPoint(x: 1300, y: 700))])
+    check("two-finger tap still right-clicks", twoTap.log.contains("right"))
     let middle = gesture([CGPoint(x: 1000, y: 700), CGPoint(x: 1050, y: 700)])
     check("drag in the middle still drags", middle.contains("down") && middle.contains("drag"))
 
