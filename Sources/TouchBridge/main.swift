@@ -92,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let permissionLine = NSMenuItem(title: "", action: #selector(openPrivacy), keyEquivalent: "")
     private var frameCount = 0
     private let pinchItem = NSMenuItem(title: "Pinch to Zoom", action: #selector(togglePinch), keyEquivalent: "")
+    private let rotateItem = NSMenuItem(title: "Twist to Rotate", action: #selector(toggleRotate), keyEquivalent: "")
     private let cornerItem = NSMenuItem(title: "Swipe In from Corners for Hot Corners", action: #selector(toggleCorners), keyEquivalent: "")
     private let dockItem = NSMenuItem(title: "Swipe Up from Bottom for Dock", action: #selector(toggleDock), keyEquivalent: "")
 
@@ -113,7 +114,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if !dryRun && !logFrames { LoginItem.enableOnFirstRun() }
         let defaults = UserDefaults.standard
-        defaults.register(defaults: ["cornerSwipes": true, "dockSwipe": true, "pinch": true])
+        defaults.register(defaults: ["cornerSwipes": true, "dockSwipe": true, "pinch": true, "rotate": true])
+        engine.settings.rotate = defaults.bool(forKey: "rotate")
         engine.settings.pinch = defaults.bool(forKey: "pinch")
         engine.settings.cornerSwipes = defaults.bool(forKey: "cornerSwipes")
         engine.settings.dockSwipe = defaults.bool(forKey: "dockSwipe")
@@ -173,7 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         toggleItem.target = self
         toggleItem.state = .on
         menu.addItem(toggleItem)
-        for item in [pinchItem, cornerItem, dockItem] {
+        for item in [pinchItem, rotateItem, cornerItem, dockItem] {
             item.target = self
             menu.addItem(item)
         }
@@ -196,6 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             : "Missing: \([im ? nil : "Input Monitoring", ax ? nil : "Accessibility"].compactMap { $0 }.joined(separator: ", ")) (click to open)"
         loginItem.state = LoginItem.isOn ? .on : .off
         pinchItem.state = engine.settings.pinch ? .on : .off
+        rotateItem.state = engine.settings.rotate ? .on : .off
         cornerItem.state = engine.settings.cornerSwipes ? .on : .off
         dockItem.state = engine.settings.dockSwipe ? .on : .off
     }
@@ -213,6 +216,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         engine.settings.pinch.toggle()
         UserDefaults.standard.set(engine.settings.pinch, forKey: "pinch")
         pinchItem.state = engine.settings.pinch ? .on : .off
+    }
+
+    @objc private func toggleRotate() {
+        engine.settings.rotate.toggle()
+        UserDefaults.standard.set(engine.settings.rotate, forKey: "rotate")
+        rotateItem.state = engine.settings.rotate ? .on : .off
     }
 
     @objc private func toggleCorners() {

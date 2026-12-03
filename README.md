@@ -13,6 +13,7 @@ TouchBridge reads the touches itself and posts mouse and scroll events.
 | 2-finger drag | smooth scroll |
 | 2-finger tap | right click |
 | 2-finger pinch | zoom in or out |
+| 2-finger twist | rotate |
 | Quick swipe into the screen from a corner | that corner's hot corner action (System Settings > Desktop & Dock > Hot Corners) |
 | Quick swipe up from the bottom edge | show the auto-hidden Dock |
 
@@ -47,20 +48,24 @@ corner's hot corner instead.
 
 You can switch each swipe off from the menu bar icon.
 
-### Pinch to zoom
+### Pinch to zoom and twist to rotate
 
 When two fingers touch, the pointer moves to the point between them, so the pinch,
 and two-finger scrolling too, goes to the window you're touching. If the gap between
 the fingers changes by more than 20 pt before they move together, the touch is a pinch.
-If they move together first, it's a scroll.
+If they turn around each other by more than 15° first, it's a rotate. If they move
+together first, it's a scroll. A touch stays locked to whichever of these it starts
+as, so a pinch with a slight twist only zooms.
 
-TouchBridge posts the same pinch event a trackpad sends, so any app that supports
-trackpad pinch zooms. macOS has no public API for this. `Pinch.swift` uses private
+TouchBridge posts the same pinch and rotate events a trackpad sends, so any app that
+supports trackpad pinch or rotate responds. macOS has no public API for this. `Pinch.swift` uses private
 CGEvent gesture fields: event type 29, gesture type field 110 set to 8 (zoom), zoom
-value field 113, and phase field 132. A plain magnify event (type 30) didn't reach
-apps in testing. `--pinch-test` opens a window and checks that a pinch reaches it.
+value field 113, and phase field 132. Rotation sets field 110 to 5 and puts the
+angle in field 114. A plain magnify event (type 30) didn't reach
+apps in testing. `--pinch-test` opens a window and checks that a pinch and a rotate
+both reach it.
 
-Rotate isn't supported.
+You can switch Pinch to Zoom and Twist to Rotate off separately from the menu bar icon.
 
 ## Build
 
@@ -110,7 +115,7 @@ went, whether it counted, and what it did.
 ~/Applications/TouchBridge.app/Contents/MacOS/TouchBridge --dry-run    # log touches, post nothing
 ~/Applications/TouchBridge.app/Contents/MacOS/TouchBridge --selftest   # parser and gesture checks
 open -n ~/Applications/TouchBridge.app --args --corner-test            # toggles Mission Control 6 times by pointer
-open -n ~/Applications/TouchBridge.app --args --pinch-test             # checks a synthetic pinch reaches a window
+open -n ~/Applications/TouchBridge.app --args --pinch-test             # checks a synthetic pinch and rotate reach a window
 ```
 
 When it's run from a terminal, macOS checks the terminal app's permissions instead of
@@ -125,7 +130,7 @@ Other flags: `--log` prints every touch while posting events. `--seize` takes th
 - `DisplayMapper.swift` scales the touch coordinates onto the screen whose name contains "T272HUL", using the live display bounds.
 - `GestureEngine.swift` and `EventPoster.swift` turn touches into gestures and post them as CGEvents.
 - `HotCorners.swift` runs a corner's hot corner action through the Dock.
-- `Pinch.swift` posts trackpad-style pinch gestures.
+- `Pinch.swift` posts trackpad-style pinch and rotate gestures.
 
 ## Known limits
 

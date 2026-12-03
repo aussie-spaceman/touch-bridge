@@ -10,6 +10,7 @@ import Foundation
 ///   2 finger drag ........... smooth scroll in both axes
 ///   2 finger tap ............ right click
 ///   2 finger pinch .......... zoom (trackpad-style magnify gesture)
+///   2 finger twist .......... rotate (trackpad-style rotate gesture)
 ///   swipe in from a corner .. hot corner (moves the pointer into that corner,
 ///                             so macOS runs whatever the corner is set to)
 ///   swipe up from bottom .... reveal the auto-hidden Dock (pointer to the bottom edge)
@@ -26,6 +27,8 @@ final class GestureEngine {
         var pinch = true
         var pinchThreshold: CGFloat = 20   // spread change (pt) that makes a 2-finger touch a pinch
         var pinchScale: Double = 1.0
+        var rotate = true
+        var rotateThreshold: Double = 15   // degrees of twist that make a 2-finger touch a rotate
         var cornerSwipes = true
         var dockSwipe = true
         var cornerZone: CGFloat = 200      // a swipe must start this close to both edges of a corner
@@ -68,7 +71,7 @@ final class GestureEngine {
         case twoFinger(TwoFinger)
     }
 
-    private enum TwoFingerMode { case undecided, scrolling, pinching }
+    private enum TwoFingerMode { case undecided, scrolling, pinching, rotating }
 
     private struct TwoFinger {
         var start: CGPoint
@@ -77,6 +80,8 @@ final class GestureEngine {
         var mode: TwoFingerMode = .undecided
         var startSpread: CGFloat
         var lastSpread: CGFloat
+        var startAngle: Double
+        var lastAngle: Double
     }
 
     private var state: State = .idle
@@ -173,11 +178,20 @@ final class GestureEngine {
             if points.count >= 2 {
                 let c = centroid(points)
                 let sp = spread(points, around: c)
+                let ang = angle(points)
                 switch g.mode {
                 case .undecided:
                     let moved = distance(c, g.start)
                     let stretched = abs(sp - g.startSpread)
-                    if settings.pinch, stretched > settings.pinchThreshold, stretched > moved, g.startSpread > 0 {
+                    let turn = Self.angleDelta(ang, g.startAngle)
+                    // Distance the fingertips travelled around the centre, to
+                    // compare a twist with a stretch or a slide.
+                    let arc = abs(turn) * .pi / 180 * sp
+                    if settings.rotate, abs(turn) > settings.rotateThreshold, arc > stretched, arc > moved {
+                        poster.rotate(0, phase: .began)
+                        poster.rotate(-turn, phase: .changed)
+                        g.mode = .rotating
+                    } else if settings.pinch, stretched > settings.pinchThreshold, stretched > moved, stretched >= arc, g.startSpread > 0 {
                         // Hand over everything since touch-down, so no zoom is lost.
                         poster.magnify(0, phase: .began)
                         poster.magnify(Double(sp / g.startSpread - 1) * settings.pinchScale, phase: .changed)
@@ -196,14 +210,19 @@ final class GestureEngine {
                     if g.lastSpread > 0, sp != g.lastSpread {
                         poster.magnify(Double(sp / g.lastSpread - 1) * settings.pinchScale, phase: .changed)
                     }
+                case .rotating:
+                    let d = Self.angleDelta(ang, g.lastAngle)
+                    if d != 0 { poster.rotate(-d, phase: .changed) }
                 }
                 g.last = c
                 g.lastSpread = sp
+                g.lastAngle = ang
                 state = .twoFinger(g)
             } else {
                 switch g.mode {
                 case .scrolling: poster.scroll(dx: 0, dy: 0, phase: .ended)
                 case .pinching: poster.magnify(0, phase: .ended)
+                case .rotating: poster.rotate(0, phase: .ended)
                 case .undecided:
                     if clock().timeIntervalSince(g.since) < settings.longPressDelay {
                         poster.rightClick(at: g.start)
@@ -375,7 +394,25 @@ final class GestureEngine {
         let c = centroid(points)
         poster.move(to: c)
         let sp = spread(points, around: c)
-        return .twoFinger(TwoFinger(start: c, last: c, since: since, startSpread: sp, lastSpread: sp))
+        let a = angle(points)
+        return .twoFinger(TwoFinger(start: c, last: c, since: since, startSpread: sp, lastSpread: sp,
+                                    startAngle: a, lastAngle: a))
+    }
+
+    /// Angle in degrees of the line between the two lowest-numbered fingers,
+    /// in screen coordinates (y down, so clockwise on screen is positive).
+    private func angle(_ points: [Int: CGPoint]) -> Double {
+        let ids = points.keys.sorted()
+        guard ids.count >= 2, let a = points[ids[0]], let b = points[ids[1]] else { return 0 }
+        return atan2(Double(b.y - a.y), Double(b.x - a.x)) * 180 / .pi
+    }
+
+    /// a - b in degrees, wrapped into -180...180.
+    static func angleDelta(_ a: Double, _ b: Double) -> Double {
+        var d = (a - b).truncatingRemainder(dividingBy: 360)
+        if d > 180 { d -= 360 }
+        if d <= -180 { d += 360 }
+        return d
     }
 
     /// Average distance of the fingers from their centre.

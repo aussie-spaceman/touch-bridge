@@ -11,6 +11,12 @@ final class PinchTestView: NSView {
         magnifyEvents += 1
         total += event.magnification
     }
+    var rotateEvents = 0
+    var rotation: Float = 0
+    override func rotate(with event: NSEvent) {
+        rotateEvents += 1
+        rotation += event.rotation
+    }
     override var acceptsFirstResponder: Bool { true }
 }
 
@@ -35,7 +41,7 @@ func runPinchTest() {
 
     let variants: [(String, (Int64, Double) -> Void)] = [
         ("gesture type 29, zoom subtype", { phase, value in Pinch.post(phase: phase, magnification: value, eventType: 29) }),
-        ("magnify type 30", { phase, value in Pinch.post(phase: phase, magnification: value, eventType: 30) }),
+        ("rotate (gesture type 29, rotation subtype)", { phase, value in Pinch.postRotation(phase: phase, degrees: value * 100) }),
     ]
     var index = 0
     func runNext() {
@@ -45,12 +51,12 @@ func runPinchTest() {
         }
         let (name, send) = variants[index]
         index += 1
-        view.magnifyEvents = 0; view.total = 0
+        view.magnifyEvents = 0; view.total = 0; view.rotateEvents = 0; view.rotation = 0
         send(1, 0)
         for _ in 0..<10 { send(2, 0.02) }
         send(4, 0)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            note("pinch test: \(name): window received \(view.magnifyEvents) magnify events, total \(String(format: "%.2f", view.total))")
+            note("pinch test: \(name): window received \(view.magnifyEvents) magnify events (total \(String(format: "%.2f", view.total))), \(view.rotateEvents) rotate events (total \(String(format: "%.1f", view.rotation)) degrees)")
             runNext()
         }
     }

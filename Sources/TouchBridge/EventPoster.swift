@@ -57,6 +57,12 @@ class EventPoster {
         Pinch.post(phase: phase.rawValue, magnification: amount)
     }
 
+    /// Trackpad-style rotate. degrees: change for this step, positive =
+    /// anticlockwise (as NSEvent.rotation reports it).
+    func rotate(_ degrees: Double, phase: ScrollPhase) {
+        Pinch.postRotation(phase: phase.rawValue, degrees: degrees)
+    }
+
     private func post(_ type: CGEventType, at p: CGPoint, button: CGMouseButton, clickCount: Int = 1) {
         guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: p, mouseButton: button) else { return }
         e.setIntegerValueField(.mouseEventClickState, value: Int64(clickCount))

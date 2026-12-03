@@ -48,6 +48,8 @@ func runSelfTest() -> Bool {
         override func scroll(dx: Double, dy: Double, phase: ScrollPhase) { log.append("scroll") }
         var zoom = 0.0
         override func magnify(_ amount: Double, phase: ScrollPhase) { log.append("magnify \(phase)"); zoom += amount }
+        var turned = 0.0
+        override func rotate(_ degrees: Double, phase: ScrollPhase) { log.append("rotate \(phase)"); turned += degrees }
     }
     func gesture(_ path: [CGPoint], step: TimeInterval = 0.016) -> [String] {
         let r = Recorder()
@@ -115,6 +117,19 @@ func runSelfTest() -> Bool {
                                 (CGPoint(x: 1200, y: 780), CGPoint(x: 1300, y: 780))])
     check("moving two fingers together scrolls, no zoom", scrollDown.log.contains("scroll") && !scrollDown.log.contains("magnify began"))
     check("two-finger gesture moves the pointer between the fingers", scrollDown.log.first == "move 1250,700")
+    func around(_ deg: Double, r: Double = 100) -> (CGPoint, CGPoint) {
+        let t = deg * .pi / 180, cx = 1250.0, cy = 700.0
+        return (CGPoint(x: cx - r * cos(t), y: cy - r * sin(t)), CGPoint(x: cx + r * cos(t), y: cy + r * sin(t)))
+    }
+    // Screen y points down, so increasing the angle turns the fingers clockwise.
+    let clockwise = twoFinger([around(0), around(10), around(20), around(30)])
+    check("twisting clockwise rotates clockwise (negative)", abs(clockwise.turned + 30) < 0.01
+          && clockwise.log.last == "rotate ended" && !clockwise.log.contains("magnify began") && !clockwise.log.contains("scroll"))
+    let anti = twoFinger([around(0), around(-12), around(-25)])
+    check("twisting anticlockwise rotates anticlockwise (positive)", abs(anti.turned - 25) < 0.01)
+    let zoomNoTilt = twoFinger([around(0, r: 50), around(4, r: 70), around(6, r: 110)])
+    check("pinching with a slight twist zooms without rotating", zoomNoTilt.log.contains("magnify began") && !zoomNoTilt.log.contains("rotate began"))
+    check("angle wraps across 180", abs(GestureEngine.angleDelta(-175, 175) - 10) < 0.001)
     let twoTap = twoFinger([(CGPoint(x: 1200, y: 700), CGPoint(x: 1300, y: 700))])
     check("two-finger tap still right-clicks", twoTap.log.contains("right"))
     let middle = gesture([CGPoint(x: 1000, y: 700), CGPoint(x: 1050, y: 700)])
