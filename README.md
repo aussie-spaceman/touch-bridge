@@ -64,3 +64,7 @@ Other flags: `--log` prints every touch while posting events. `--seize` takes th
 - It uses the Acer's report layout. Other touchscreens need a different parser, or a general-purpose report descriptor parser.
 - It ignores screen rotation and mirroring.
 - If Apple turns on its own external-touch support (the private `SupportExternalTouchscreen` flag), quit this app so input isn't handled twice.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
