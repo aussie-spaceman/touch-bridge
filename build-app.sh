@@ -23,7 +23,18 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
-codesign --force --sign - "$APP"
+# Sign with a stable local identity when there is one, so macOS keeps the
+# Input Monitoring and Accessibility permissions across rebuilds. Otherwise
+# fall back to ad-hoc signing (permissions must be re-granted after each build).
+IDENTITY="${TOUCHBRIDGE_SIGN_IDENTITY:-TouchBridge Local Signing}"
+HASH=$(security find-identity -p codesigning 2>/dev/null | awk -v n="\"$IDENTITY\"" 'index($0, n) {print $2; exit}')
+if [[ -n "$HASH" ]]; then
+  codesign --force --sign "$HASH" "$APP"
+  echo "Signed with \"$IDENTITY\""
+else
+  codesign --force --sign - "$APP"
+  echo "Signed ad-hoc (no \"$IDENTITY\" certificate found)"
+fi
 echo "Built $APP"
 
 if [[ "${1:-}" == "--install" ]]; then
@@ -32,6 +43,9 @@ if [[ "${1:-}" == "--install" ]]; then
   mkdir -p "$HOME/Applications"
   rm -rf "$DEST"
   cp -R "$APP" "$DEST"
+  # Keep one copy only: two apps with the same bundle ID confuse the
+  # Privacy & Security permission lists.
+  rm -rf "$APP"
   open "$DEST"
   echo "Installed and opened $DEST"
 fi

@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 
 /// Posts synthetic mouse and scroll events. Needs Accessibility permission.
-final class EventPoster {
+class EventPoster {
     private let source = CGEventSource(stateID: .hidSystemState)
 
     func move(to p: CGPoint) {

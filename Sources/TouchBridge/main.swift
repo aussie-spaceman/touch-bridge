@@ -29,6 +29,19 @@ let displayHint = value("--display") ?? "T272HUL"
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
+/// Appends to ~/Library/Logs/TouchBridge.log (and stdout), so a copy opened
+/// from Finder or at login can still be diagnosed.
+func note(_ message: String) {
+    let line = "\(ISO8601DateFormatter().string(from: Date())) [\(ProcessInfo.processInfo.processIdentifier)] \(message)\n"
+    print(message)
+    let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/TouchBridge.log")
+    if let h = try? FileHandle(forWritingTo: url) {
+        h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); try? h.close()
+    } else {
+        try? line.write(to: url, atomically: true, encoding: .utf8)
+    }
+}
+
 if flag("--selftest") { exit(runSelfTest() ? 0 : 1) }
 
 /// Launch at Login, via the system's login items (System Settings >
@@ -56,6 +69,8 @@ enum LoginItem {
     }
 }
 
+if flag("--corner-test") { runCornerTest(); exit(0) }
+
 if let mode = value("--login") {
     let ok = LoginItem.set(mode == "on")
     if ok { UserDefaults.standard.set(true, forKey: "loginItemConfigured") }
@@ -63,7 +78,7 @@ if let mode = value("--login") {
     exit(ok ? 0 : 1)
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let device = TouchDevice(seize: flag("--seize"))
     private let poster = EventPoster()
     private lazy var engine = GestureEngine(poster: poster)
@@ -74,8 +89,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let displayLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let toggleItem = NSMenuItem(title: "Enabled", action: #selector(toggle), keyEquivalent: "")
     private let loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLogin), keyEquivalent: "")
+    private let permissionLine = NSMenuItem(title: "", action: #selector(openPrivacy), keyEquivalent: "")
+    private var frameCount = 0
+    private let cornerItem = NSMenuItem(title: "Swipe In from Corners for Hot Corners", action: #selector(toggleCorners), keyEquivalent: "")
+    private let dockItem = NSMenuItem(title: "Swipe Up from Bottom for Dock", action: #selector(toggleDock), keyEquivalent: "")
 
-    func applicationDidFinishLaunching(_ note: Notification) {
+    func applicationDidFinishLaunching(_ notification: Notification) {
         mapper = DisplayMapper.find(nameHint: displayHint, logicalMax: TouchReportParser.logicalMax)
 
         if diagnose {
@@ -83,18 +102,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        if !dryRun && !AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) {
-            print("Accessibility permission is needed to post clicks. Allow TouchBridge in System Settings > Privacy & Security > Accessibility, then relaunch.")
-        }
+        let trusted = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+        let listen = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
+        note("launched from \(Bundle.main.bundlePath); Accessibility=\(trusted) InputMonitoring=\(listen)")
 
         if !dryRun && !logFrames { LoginItem.enableOnFirstRun() }
+        let defaults = UserDefaults.standard
+        defaults.register(defaults: ["cornerSwipes": true, "dockSwipe": true])
+        engine.settings.cornerSwipes = defaults.bool(forKey: "cornerSwipes")
+        engine.settings.dockSwipe = defaults.bool(forKey: "dockSwipe")
+        engine.trace = { note("edge: \($0)") }
+        engine.hotCornerHandler = { corner in
+            switch HotCorners.perform(corner) {
+            case .done(let what):
+                note("hot corner \(corner.rawValue): \(what)")
+                return true
+            case .noAction:
+                note("hot corner \(corner.rawValue): no action set in System Settings")
+                return true
+            case .usePointer(let why):
+                note("hot corner \(corner.rawValue): \(why), moving the pointer instead")
+                return false
+            }
+        }
         setUpMenu()
         device.onDevicesChanged = { [weak self] infos in self?.updateStatus(infos) }
         device.onFrame = { [weak self] contacts in self?.handle(contacts) }
         let result = device.start()
-        if result != kIOReturnSuccess {
-            print(String(format: "Could not open the touchscreen (IOReturn 0x%08x). If this is 0xe00002e2, allow TouchBridge under Privacy & Security > Input Monitoring.", result))
-        }
+        note(String(format: "open touchscreen: 0x%08x, devices: %d", result, device.devices.count))
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             self?.mapper = DisplayMapper.find(nameHint: displayHint, logicalMax: TouchReportParser.logicalMax)
             self?.updateStatus(self?.device.devices ?? [])
@@ -104,6 +139,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func handle(_ contacts: [Contact]) {
         guard let mapper else { return }
+        frameCount += 1
+        if frameCount == 1 || frameCount % 500 == 0 { note("touch frames received: \(frameCount)") }
         var points: [Int: CGPoint] = [:]
         for c in contacts { points[c.id] = mapper.point(for: c) }
         if logFrames {
@@ -114,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             print(contacts.isEmpty ? "lift" : desc.joined(separator: "  "))
         }
         guard enabled, !dryRun else { return }
+        engine.screenBounds = mapper.bounds
         engine.update(points)
     }
 
@@ -123,14 +161,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.addItem(statusLine)
         menu.addItem(displayLine)
+        permissionLine.target = self
+        menu.addItem(permissionLine)
         menu.addItem(.separator())
         toggleItem.target = self
         toggleItem.state = .on
         menu.addItem(toggleItem)
+        for item in [cornerItem, dockItem] {
+            item.target = self
+            menu.addItem(item)
+        }
         loginItem.target = self
         menu.addItem(loginItem)
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit TouchBridge", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.delegate = self
         item.menu = menu
         statusItem = item
         updateStatus([])
@@ -139,7 +184,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func updateStatus(_ infos: [TouchDevice.Info]) {
         statusLine.title = infos.first.map { "Touchscreen: \($0.product)" } ?? "No touchscreen found"
         displayLine.title = "Display: \(mapper?.name ?? "none")"
+        let ax = AXIsProcessTrusted()
+        let im = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted
+        permissionLine.title = (ax && im) ? "Permissions: OK"
+            : "Missing: \([im ? nil : "Input Monitoring", ax ? nil : "Accessibility"].compactMap { $0 }.joined(separator: ", ")) (click to open)"
         loginItem.state = LoginItem.isOn ? .on : .off
+        cornerItem.state = engine.settings.cornerSwipes ? .on : .off
+        dockItem.state = engine.settings.dockSwipe ? .on : .off
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        updateStatus(device.devices)
+    }
+
+    @objc private func openPrivacy() {
+        let pane = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted ? "Privacy_Accessibility" : "Privacy_ListenEvent"
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!)
+    }
+
+    @objc private func toggleCorners() {
+        engine.settings.cornerSwipes.toggle()
+        UserDefaults.standard.set(engine.settings.cornerSwipes, forKey: "cornerSwipes")
+        cornerItem.state = engine.settings.cornerSwipes ? .on : .off
+    }
+
+    @objc private func toggleDock() {
+        engine.settings.dockSwipe.toggle()
+        UserDefaults.standard.set(engine.settings.dockSwipe, forKey: "dockSwipe")
+        dockItem.state = engine.settings.dockSwipe ? .on : .off
     }
 
     @objc private func toggleLogin() {

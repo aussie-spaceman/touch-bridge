@@ -9,6 +9,9 @@ import Foundation
 ///   1 finger hold ........... right click (after `longPressDelay`, without moving)
 ///   2 finger drag ........... smooth scroll in both axes
 ///   2 finger tap ............ right click
+///   swipe in from a corner .. hot corner (moves the pointer into that corner,
+///                             so macOS runs whatever the corner is set to)
+///   swipe up from bottom .... reveal the auto-hidden Dock (pointer to the bottom edge)
 ///
 /// Pinch-zoom and rotate are not posted: macOS has no public API for
 /// synthesising magnify/rotate gesture events.
@@ -19,7 +22,34 @@ final class GestureEngine {
         var multiTapInterval: TimeInterval = 0.35
         var multiTapRadius: CGFloat = 24
         var scrollScale: Double = 1.0
+        var cornerSwipes = true
+        var dockSwipe = true
+        var cornerZone: CGFloat = 200      // a swipe must start this close to both edges of a corner
+        var edgeZone: CGFloat = 90         // ...or this close to the bottom edge
+        var edgeSwipeDistance: CGFloat = 20 // movement before deciding swipe vs drag
+        /// A swipe must reach `edgeSwipeDistance` this soon after touch-down.
+        /// Slower movement from the same area stays a normal drag, so you can
+        /// still drag a window by its title bar near a corner.
+        var swipeMaxDuration: TimeInterval = 0.15
+        /// A touch this close to the left or right edge counts as entering
+        /// from the side (so a steep swipe up from a bottom corner is a hot
+        /// corner, not the Dock).
+        var sideEntry: CGFloat = 8
     }
+
+    /// Injectable for tests.
+    var clock: () -> Date = Date.init
+    /// Runs a corner's action directly. Returns false to fall back to
+    /// moving the pointer into the corner (also the behaviour when nil).
+    var hotCornerHandler: ((HotCorners.Corner) -> Bool)?
+    /// Receives a line for every edge-swipe decision (for tuning).
+    var trace: ((String) -> Void)?
+
+    /// The touch monitor's area in global points; set before each `update`.
+    var screenBounds: CGRect = .zero
+
+    private enum Corner { case topLeft, topRight, bottomLeft, bottomRight }
+    private enum StartZone: Equatable { case none, corner(Corner), bottomEdge }
 
     var settings = Settings()
     private let poster: EventPoster
@@ -35,6 +65,10 @@ final class GestureEngine {
     }
 
     private var state: State = .idle
+    /// A recognised corner swipe fires when the finger lifts: while a
+    /// finger is on the glass macOS may count the touchscreen as a held
+    /// button, and hot corners don't fire while a button is held.
+    private var cornerOnLift: Corner?
     private var longPressWork: DispatchWorkItem?
     private var lastTapAt: Date = .distantPast
     private var lastTapPoint: CGPoint = .zero
@@ -49,25 +83,50 @@ final class GestureEngine {
         switch state {
         case .idle:
             if points.count == 1, let (id, p) = points.first {
-                poster.move(to: p)
-                state = .pending(id: id, start: p, last: p, since: Date())
+                // Inside a corner zone the pointer waits for the decision:
+                // moving it to the corner pixel now would fire the hot corner
+                // once on touch-down and again (closing it) on the swipe.
+                if case .corner = startZone(p) {} else { poster.move(to: p) }
+                state = .pending(id: id, start: p, last: p, since: clock())
+                let b = screenBounds
+                if p.y > b.maxY - b.height * 0.15 || (min(p.x - b.minX, b.maxX - p.x) < 250 && min(p.y - b.minY, b.maxY - p.y) < 250) {
+                    trace?("touch down at \(fmt(p)), zone \(startZone(p))")
+                }
                 scheduleLongPress(at: p)
             } else if points.count >= 2 {
                 let c = centroid(points)
                 state = .twoFinger(start: c, last: c, since: Date(), scrolling: false)
             }
 
-        case let .pending(id, start, _, since):
+        case let .pending(id, start, last, since):
             if points.isEmpty {
                 cancelLongPress()
-                tap(at: start)
+                let zone = startZone(start)
+                if zone != .none && distance(last, start) > settings.tapSlop {
+                    // A quick flick that lifted before the decision point:
+                    // judge it on what we saw, and never turn it into a click
+                    // (that could hit a window's close button).
+                    let fired = edgeSwipe(zone: zone, from: start, to: last, since: since)
+                    trace?("lifted early at \(fmt(last)) from \(fmt(start)), \(fired ? "swipe fired" : "ignored")")
+                    fireCornerIfPending()
+                } else {
+                    tap(at: start)
+                }
                 state = .idle
             } else if points.count >= 2 {
                 cancelLongPress()
                 let c = centroid(points)
                 state = .twoFinger(start: c, last: c, since: since, scrolling: false)
             } else if let p = points[id] {
-                if distance(p, start) > settings.tapSlop {
+                let zone = startZone(start)
+                if zone != .none && distance(p, start) <= settings.edgeSwipeDistance {
+                    // Near an edge: wait for a clearer direction before
+                    // committing to a drag.
+                    state = .pending(id: id, start: start, last: p, since: since)
+                } else if zone != .none, edgeSwipe(zone: zone, from: start, to: p, since: since) {
+                    cancelLongPress()
+                    state = .consumed
+                } else if distance(p, start) > settings.tapSlop {
                     cancelLongPress()
                     poster.leftDown(at: start)
                     poster.leftDrag(to: p)
@@ -92,7 +151,10 @@ final class GestureEngine {
             }
 
         case .consumed:
-            if points.isEmpty { state = .idle }
+            if points.isEmpty {
+                state = .idle
+                fireCornerIfPending()
+            }
 
         case let .twoFinger(start, last, since, scrolling):
             if points.count >= 2 {
@@ -116,6 +178,127 @@ final class GestureEngine {
                 state = points.isEmpty ? .idle : .consumed
             }
         }
+    }
+
+    private func startZone(_ p: CGPoint) -> StartZone {
+        let b = screenBounds
+        guard !b.isEmpty else { return .none }
+        let left = p.x - b.minX, right = b.maxX - p.x, top = p.y - b.minY, bottom = b.maxY - p.y
+        let c = settings.cornerZone
+        if settings.cornerSwipes {
+            if left <= c && top <= c { return .corner(.topLeft) }
+            if right <= c && top <= c { return .corner(.topRight) }
+            if left <= c && bottom <= c { return .corner(.bottomLeft) }
+            if right <= c && bottom <= c { return .corner(.bottomRight) }
+        }
+        if settings.dockSwipe && bottom <= settings.edgeZone { return .bottomEdge }
+        return .none
+    }
+
+    /// Runs the swipe if the movement from `start` to `p` matches the zone.
+    /// Returns false when it doesn't, so the touch becomes a normal drag.
+    private func edgeSwipe(zone: StartZone, from start: CGPoint, to p: CGPoint, since: Date) -> Bool {
+        let elapsed = clock().timeIntervalSince(since)
+        let fired = edgeSwipeMatch(zone: zone, from: start, to: p, elapsed: elapsed)
+        trace?("\(zone) start \(fmt(start)) -> \(fmt(p)) in \(Int(elapsed * 1000)) ms: \(fired ? "swipe" : "not a swipe, normal drag"); finger down, \(Self.buttonStates())")
+        return fired
+    }
+
+    private func edgeSwipeMatch(zone: StartZone, from start: CGPoint, to p: CGPoint, elapsed: TimeInterval) -> Bool {
+        guard elapsed <= settings.swipeMaxDuration else { return false }
+        let dx = p.x - start.x, dy = p.y - start.y
+        let upward = dy < 0 && abs(dy) > 2 * abs(dx)
+
+        if case let .corner(corner) = zone {
+            let b = screenBounds
+            let fromSide = start.x - b.minX <= settings.sideEntry || b.maxX - start.x <= settings.sideEntry
+            // A steep swipe up from the bottom edge of a bottom corner is
+            // for the Dock, unless the finger came in from the side edge.
+            if settings.dockSwipe, corner == .bottomLeft || corner == .bottomRight, upward,
+               !fromSide, b.maxY - start.y <= settings.edgeZone {
+                revealDock(x: start.x)
+                return true
+            }
+            // Inward direction for each corner (screen y grows downward).
+            let (sx, sy): (CGFloat, CGFloat) = switch corner {
+            case .topLeft: (1, 1)
+            case .topRight: (-1, 1)
+            case .bottomLeft: (1, -1)
+            case .bottomRight: (-1, -1)
+            }
+            let ix = dx * sx, iy = dy * sy
+            // Anything heading into the screen counts: diagonally, straight
+            // in from the side, or straight down/up from the top/bottom.
+            // Only movement that points back out of the corner is refused.
+            let inward = max(ix, iy)
+            if inward > 0, min(ix, iy) >= -inward {
+                cornerOnLift = corner
+                return true
+            }
+            return false
+        }
+        if zone == .bottomEdge, upward {
+            revealDock(x: start.x)
+            return true
+        }
+        return false
+    }
+
+    private func fireCornerIfPending() {
+        guard let corner = cornerOnLift else { return }
+        cornerOnLift = nil
+        let key: HotCorners.Corner = switch corner {
+        case .topLeft: .tl
+        case .topRight: .tr
+        case .bottomLeft: .bl
+        case .bottomRight: .br
+        }
+        if let handler = hotCornerHandler, handler(key) { return }
+        triggerHotCorner(corner)
+    }
+
+    private static func buttonStates() -> String {
+        let hid = CGEventSource.buttonState(.hidSystemState, button: .left)
+        let session = CGEventSource.buttonState(.combinedSessionState, button: .left)
+        return "left button held: hid=\(hid) session=\(session)"
+    }
+
+    /// Puts the pointer on the corner pixel. macOS fires the hot corner set
+    /// in System Settings (including any modifier-key requirement) when the
+    /// pointer arrives there, the same as with a mouse. A corner shared with
+    /// another display may let the pointer slip across instead.
+    private func triggerHotCorner(_ corner: Corner) {
+        let b = screenBounds
+        let x = (corner == .topLeft || corner == .bottomLeft) ? b.minX : b.maxX - 1
+        let y = (corner == .topLeft || corner == .topRight) ? b.minY : b.maxY - 1
+        let inX: CGFloat = x == b.minX ? 40 : -40
+        let inY: CGFloat = y == b.minY ? 40 : -40
+        let before = trace == nil ? 0 : Self.dockWindowCount()
+        poster.move(to: CGPoint(x: x + inX, y: y + inY))
+        poster.move(to: CGPoint(x: x, y: y))
+        if trace != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                let after = Self.dockWindowCount()
+                let at = CGEvent(source: nil)?.location ?? .zero
+                self?.trace?("hot corner \(corner) (fired after lift, \(Self.buttonStates())): Dock windows \(before) -> \(after) (\(before == after ? "NO CHANGE" : "toggled")), pointer now (\(Int(at.x)),\(Int(at.y)))")
+            }
+        }
+    }
+
+    /// On-screen windows owned by the Dock: rises when Mission Control or
+    /// App Exposé opens. Used only to log whether a hot corner took effect.
+    static func dockWindowCount() -> Int {
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        return info.filter { ($0[kCGWindowOwnerName as String] as? String) == "Dock" }.count
+    }
+
+    /// Puts the pointer on the bottom edge, where an auto-hidden Dock
+    /// appears. It stays there so the Dock stays open for the next tap.
+    private func revealDock(x: CGFloat) {
+        let b = screenBounds
+        let cx = min(max(x, b.minX + 1), b.maxX - 2)
+        poster.move(to: CGPoint(x: cx, y: b.maxY - 4))
+        poster.move(to: CGPoint(x: cx, y: b.maxY - 1))
     }
 
     private func tap(at p: CGPoint) {
@@ -145,6 +328,10 @@ final class GestureEngine {
     private func cancelLongPress() {
         longPressWork?.cancel()
         longPressWork = nil
+    }
+
+    private func fmt(_ p: CGPoint) -> String {
+        "(\(Int(p.x)),\(Int(p.y)))"
     }
 
     private func centroid(_ points: [Int: CGPoint]) -> CGPoint {

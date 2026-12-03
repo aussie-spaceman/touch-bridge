@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Builds a 54-byte report in the T272HUL layout and checks the parser.
@@ -34,6 +35,62 @@ func runSelfTest() -> Bool {
     var h = TouchReportParser()
     check("hybrid part 1 waits", parse(&h, report([(true, 0, 1, 1), (true, 1, 2, 2)], count: 3, slots: 2)) == nil)
     check("hybrid part 2 completes", parse(&h, report([(true, 2, 3, 3)], count: 0, slots: 2))?.count == 3)
+
+    // Gesture engine on a 2560x1440 screen, recording what it would post.
+    final class Recorder: EventPoster {
+        var log: [String] = []
+        override func move(to p: CGPoint) { log.append("move \(Int(p.x)),\(Int(p.y))") }
+        override func leftDown(at p: CGPoint, clickCount: Int = 1) { log.append("down") }
+        override func leftDrag(to p: CGPoint) { log.append("drag") }
+        override func leftUp(at p: CGPoint, clickCount: Int = 1) { log.append("up") }
+        override func click(at p: CGPoint, clickCount: Int) { log.append("click") }
+        override func rightClick(at p: CGPoint) { log.append("right") }
+        override func scroll(dx: Double, dy: Double, phase: ScrollPhase) { log.append("scroll") }
+    }
+    func gesture(_ path: [CGPoint], step: TimeInterval = 0.016) -> [String] {
+        let r = Recorder()
+        let e = GestureEngine(poster: r)
+        e.screenBounds = CGRect(x: 0, y: 0, width: 2560, height: 1440)
+        var t = Date(timeIntervalSinceReferenceDate: 0)
+        e.clock = { t }
+        for p in path { e.update([0: p]); t += step }
+        e.update([:])
+        return r.log
+    }
+    let swipeUp = gesture([CGPoint(x: 1200, y: 1430), CGPoint(x: 1202, y: 1400), CGPoint(x: 1203, y: 1350)])
+    check("swipe up from bottom reveals Dock, no click", swipeUp.last == "move 1200,1439" && !swipeUp.contains("down") && !swipeUp.contains("click"))
+    let corner = gesture([CGPoint(x: 10, y: 10), CGPoint(x: 40, y: 45), CGPoint(x: 80, y: 90)])
+    check("swipe in from top-left fires hot corner", corner.last == "move 0,0" && !corner.contains("down"))
+    let cornerBL = gesture([CGPoint(x: 8, y: 1432), CGPoint(x: 50, y: 1390)])
+    check("swipe in from bottom-left fires hot corner", cornerBL.last == "move 0,1439")
+    let menuTap = gesture([CGPoint(x: 20, y: 12)])
+    check("tap in a corner still clicks", menuTap.contains("click"))
+    let sideways = gesture([CGPoint(x: 1200, y: 1430), CGPoint(x: 1260, y: 1428)])
+    check("sideways along bottom edge is a drag", sideways.contains("down") && sideways.contains("up"))
+    let wide = gesture([CGPoint(x: 120, y: 100), CGPoint(x: 150, y: 108)])
+    check("shallow diagonal from 120pt into top-left fires", wide.last == "move 0,0")
+    let slowTitleDrag = gesture([CGPoint(x: 100, y: 15), CGPoint(x: 105, y: 20), CGPoint(x: 160, y: 60)], step: 0.4)
+    check("slow drag near top-left stays a drag", slowTitleDrag.contains("down") && !slowTitleDrag.contains("move 0,0"))
+    let flick = gesture([CGPoint(x: 22, y: 14), CGPoint(x: 38, y: 28)])
+    check("short flick from traffic lights never clicks", !flick.contains("click") && !flick.contains("down"))
+    let offScreen = gesture([CGPoint(x: 1300, y: 1360), CGPoint(x: 1301, y: 1330)])
+    check("swipe up starting 80pt above bottom reveals Dock", offScreen.last == "move 1300,1439")
+    let slowUp = gesture([CGPoint(x: 1300, y: 1400), CGPoint(x: 1300, y: 1395), CGPoint(x: 1300, y: 1300)], step: 0.4)
+    check("slow drag up from bottom area stays a drag", slowUp.contains("down"))
+    let edgeUpRight = gesture([CGPoint(x: 0, y: 128), CGPoint(x: 26, y: 106)])
+    check("in from left edge heading up still fires top-left", edgeUpRight.last == "move 0,0")
+    let edgeDown = gesture([CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 29)])
+    check("straight down from top-left corner fires", edgeDown.last == "move 0,0")
+    let cornerDown = gesture([CGPoint(x: 0, y: 0), CGPoint(x: 20, y: 25)])
+    check("touch-down at the corner pixel does not move the pointer first", cornerDown.first == "move 40,40")
+    let sideBL = gesture([CGPoint(x: 0, y: 1424), CGPoint(x: 8, y: 1400)])
+    check("steep up from left edge at bottom-left is the hot corner", sideBL.last == "move 0,1439")
+    let dockBL = gesture([CGPoint(x: 60, y: 1435), CGPoint(x: 62, y: 1405)])
+    check("steep up from bottom edge at bottom-left is the Dock", dockBL.last == "move 60,1439")
+    let outward = gesture([CGPoint(x: 50, y: 50), CGPoint(x: 20, y: 20)])
+    check("moving back out of the corner is not a swipe", !outward.contains("move 0,0"))
+    let middle = gesture([CGPoint(x: 1000, y: 700), CGPoint(x: 1050, y: 700)])
+    check("drag in the middle still drags", middle.contains("down") && middle.contains("drag"))
 
     return ok
 }
